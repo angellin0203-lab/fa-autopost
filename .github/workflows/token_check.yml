@@ -1,0 +1,43 @@
+name: Token Check
+
+on:
+  schedule:
+    - cron: '0 1 * * *'    # 每天台灣 09:00 檢查
+  workflow_dispatch:
+
+permissions:
+  issues: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 檢查剩餘天數
+        env:
+          APP_ID: ${{ secrets.APP_ID }}
+          APP_SECRET: ${{ secrets.APP_SECRET }}
+          PAGE_TOKEN: ${{ secrets.PAGE_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          RES=$(curl -s "https://graph.facebook.com/v21.0/debug_token?input_token=$PAGE_TOKEN&access_token=$APP_ID|$APP_SECRET")
+          VALID=$(echo "$RES" | jq -r '.data.is_valid')
+          EXP=$(echo "$RES" | jq -r '[.data.expires_at, .data.data_access_expires_at] | map(select(. != null and . > 0)) | min // 0')
+          NOW=$(date +%s)
+          if [ "$VALID" != "true" ] || [ "$EXP" = "0" ]; then DAYS=-1; else DAYS=$(( (EXP - NOW) / 86400 )); fi
+          echo "Token 剩餘 $DAYS 天"
+          if [ "$DAYS" -le 14 ]; then
+            N=$(gh issue list -R ${{ github.repository }} --state open --search "Token 即將到期" --json number -q length)
+            if [ "$N" = "0" ]; then
+              gh issue create -R ${{ github.repository }} \
+                --title "⚠️ Token 即將到期，請更新" \
+                --body "Token 剩 $DAYS 天（-1 代表已失效）。更新步驟：
+          1. 開 developers.facebook.com/tools/explorer，選 daily-poster，使用者存取權杖
+          2. 勾 pages_show_list、pages_manage_posts、pages_read_engagement、instagram_basic、instagram_content_publish
+          3. Generate Access Token，授權時勾選粉專與 IG，用複製按鈕複製
+          4. 到 developers.facebook.com/tools/debug/accesstoken 貼上，偵錯後按「延長存取權杖」，複製新 Token
+          5. 儲存庫 Settings → Secrets and variables → Actions → PAGE_TOKEN → Update，貼上，按 Update secret（要再按一次）
+          6. 到 Actions → IG Daily Post → Run workflow 測試一次
+          完成後關閉這個 Issue。"
+            fi
+            exit 1
+          fi
