@@ -1,0 +1,66 @@
+name: IG Daily Post
+
+on:
+  schedule:
+    - cron: '0 23 * * *'   # 台灣 07:00
+    - cron: '0 4 * * *'    # 台灣 12:00
+    - cron: '0 10 * * *'   # 台灣 18:00
+  workflow_dispatch:
+    inputs:
+      slot:
+        description: 手動測試哪個時段
+        type: choice
+        options: [morning, noon, evening]
+        default: morning
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ig-post
+  cancel-in-progress: false
+
+jobs:
+  post:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r requirements.txt
+
+      - name: 判斷時段
+        run: |
+          if [ -n "${{ github.event.inputs.slot }}" ]; then
+            S="${{ github.event.inputs.slot }}"
+          else
+            case "${{ github.event.schedule }}" in
+              "0 23 * * *") S=morning;;
+              "0 4 * * *")  S=noon;;
+              "0 10 * * *") S=evening;;
+            esac
+          fi
+          echo "SLOT=$S" >> $GITHUB_ENV
+          case "$S" in
+            morning) echo "FOLDER_ID=${{ secrets.GDRIVE_FOLDER_MORNING }}" >> $GITHUB_ENV ;;
+            noon)    echo "FOLDER_ID=${{ secrets.GDRIVE_FOLDER_NOON }}" >> $GITHUB_ENV ;;
+            evening) echo "FOLDER_ID=${{ secrets.GDRIVE_FOLDER_EVENING }}" >> $GITHUB_ENV ;;
+          esac
+
+      - name: Post to Instagram
+        env:
+          PAGE_ID: ${{ secrets.PAGE_ID }}
+          PAGE_TOKEN: ${{ secrets.PAGE_TOKEN }}
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          IMAGES_PER_POST: ${{ vars.IMAGES_PER_POST || '3' }}
+          CAPTION: ${{ env.SLOT == 'morning' && secrets.IG_CAPTION_MORNING || env.SLOT == 'noon' && secrets.IG_CAPTION_NOON || secrets.IG_CAPTION_EVENING }}
+        run: python ig_autopost.py
+
+      - name: 儲存發文記錄
+        run: |
+          git config user.name "bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add posted_ig.json
+          git commit -m "update ig posted ($SLOT)" || echo "no change"
+          git push
